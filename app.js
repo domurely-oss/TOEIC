@@ -123,10 +123,15 @@ if(accessToken)status('已恢復此分頁的 Google 授權，可播放及同步�
 else if(tracks.some(t=>t.type==='cloud'))status('已載入本機保存的教材清單與筆記。使用 Google Drive 音檔時，請按「Google 連線／快速續用」。');
 
 async function driveFetch(url){if(!accessToken||tokenExpiresAt&&Date.now()>=tokenExpiresAt-30000){clearSessionAuth();throw Error('Google 存取權杖已到期，請按「Google 連線／快速續用」續用授權。')}let res=await fetch(url,{headers:{Authorization:'Bearer '+accessToken}});if(!res.ok){let reason='';try{let j=await res.json();reason=j.error?.message||''}catch{}if(res.status===401)clearSessionAuth();throw Error('Google Drive API HTTP '+res.status+' '+reason+(res.status===401?'（請重新登入授權）':''))}return res}
-async function listFolderFiles(fid){let files=[],page='';do{let qs=new URLSearchParams({q:"'"+fid+"' in parents and trashed = false",fields:'nextPageToken,files(id,name,mimeType,size,description)',supportsAllDrives:'true',includeItemsFromAllDrives:'true',pageSize:'1000',orderBy:'name'});if(page)qs.set('pageToken',page);let data=await(await driveFetch('https://www.googleapis.com/drive/v3/files?'+qs)).json();files.push(...(data.files||[]));page=data.nextPageToken||''}while(page);return files}
+async function listFolderFiles(fid){let files=[],page='';do{let qs=new URLSearchParams({q:"'"+fid+"' in parents and trashed = false",fields:'nextPageToken,files(id,name,mimeType,size,description,modifiedTime)',supportsAllDrives:'true',includeItemsFromAllDrives:'true',pageSize:'1000',orderBy:'name'});if(page)qs.set('pageToken',page);let data=await(await driveFetch('https://www.googleapis.com/drive/v3/files?'+qs)).json();files.push(...(data.files||[]));page=data.nextPageToken||''}while(page);return files}
 function transcriptIdentity(name){let m=name.match(/^(.*?)(?:[._ -](en|eng|english|zh|zh-tw|cn|cht|chinese|中文|英文))?\.(txt|srt|vtt)$/i);if(!m)return null;let lang=(m[2]||'en').toLowerCase();return {base:m[1].trim().toLowerCase(),lang:/^(zh|zh-tw|cn|cht|chinese|中文)$/.test(lang)?'zh':'en'}}
 function audioIdentity(name){return name.replace(/\.(mp3|m4a|wav|ogg|mp4)$/i,'').trim().toLowerCase()}
-function indexTranscripts(files){transcriptIndex=new Map();for(const f of files){let key=transcriptIdentity(f.name);if(!key)continue;let rec=transcriptIndex.get(key.base)||{};rec[key.lang]=f;transcriptIndex.set(key.base,rec)}}
+function indexTranscripts(files){transcriptIndex=new Map();for(const f of files){let key=transcriptIdentity(f.name);if(!key)continue;let rec=transcriptIndex.get(key.base)||{};let prev=rec[key.lang];if(!prev||String(f.modifiedTime||'')>String(prev.modifiedTime||''))rec[key.lang]=f;transcriptIndex.set(key.base,rec)}}
+// 跨裝置同步：記錄每個欄位最後一次與 Drive 一致時的版本與內容雜湊，用來判斷「Drive 已更新」或「本機有未上傳修改」
+function normText(s){return String(s||'').replace(/\r\n?/g,'\n').trim()}
+function textHash(s){s=normText(s);let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(36)+':'+s.length}
+function driveVersion(f){return f?f.id+'@'+(f.modifiedTime||''):''}
+function markSynced(t,lang,file,text){t.driveSync=t.driveSync||{};t.driveSync[lang]={v:driveVersion(file),h:textHash(text)}}
 function stripSubtitle(text,filename=''){
  const raw=String(text).replace(/^\uFEFF/,'');
  // Plain text is content, not subtitle metadata. Preserve every line and space.
@@ -144,7 +149,22 @@ function stripSubtitle(text,filename=''){
  return output.join('\n\n');
 }
 async function readTranscript(file){let res=await driveFetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(file.id)+'?alt=media');return stripSubtitle(await res.text(),file.name)}
-async function loadTranscript(t,force=false){let seq=++transcriptRequest;if(t.type!=='cloud')return;if(!accessToken){$('transcriptStatus').textContent='請先 Google 登入，才能讀取雲端逐字稿。';return}let pair=transcriptIndex.get(audioIdentity(t.title));if(!pair){$('transcriptStatus').textContent='尚無對應逐字稿。可上傳同名 TXT / SRT / VTT 後重新同步，或直接編輯。';return}let pending=['en','zh'].filter(lang=>pair[lang]&&(force||!t[lang==='en'?'englishText':'chineseText']));if(!pending.length){$('transcriptStatus').textContent='已顯示已儲存的逐字稿。';return}try{const results=await Promise.all(pending.map(async lang=>({lang,value:await readTranscript(pair[lang])})));if(seq!==transcriptRequest||currentId!==t.id)return;for(let {lang,value} of results){let field=lang==='en'?'englishText':'chineseText';t[field]=value;$(field).value=value}save();$('transcriptStatus').textContent='已從 Google Drive 載入：'+pending.map(lang=>pair[lang].name).join('、')}catch(e){if(seq===transcriptRequest&&currentId===t.id)$('transcriptStatus').textContent='逐字稿讀取失敗：'+e.message}}
+async function loadTranscript(t,force=false){let seq=++transcriptRequest;if(t.type!=='cloud')return;if(!accessToken){$('transcriptStatus').textContent='請先 Google 登入，才能讀取雲端逐字稿。';return}let pair=transcriptIndex.get(audioIdentity(t.title));if(!pair){$('transcriptStatus').textContent='尚無對應逐字稿。可上傳同名 TXT / SRT / VTT 後重新同步，或直接編輯。';return}const fieldOf=lang=>lang==='en'?'englishText':'chineseText';
+ // 需要讀取 Drive 的情況：強制重新載入、本機空白、或 Drive 版本與上次同步不同
+ let pending=['en','zh'].filter(lang=>{let f=pair[lang];if(!f)return false;let local=t[fieldOf(lang)],sync=t.driveSync?.[lang];return force||!normText(local)||!sync||sync.v!==driveVersion(f)});
+ if(!pending.length){$('transcriptStatus').textContent='已顯示逐字稿（與 Google Drive 版本一致）。';return}
+ try{const results=await Promise.all(pending.map(async lang=>({lang,value:await readTranscript(pair[lang])})));if(seq!==transcriptRequest||currentId!==t.id)return;
+  let loaded=[],kept=[];
+  for(let {lang,value} of results){
+   let field=fieldOf(lang),local=String(t[field]||''),sync=t.driveSync?.[lang];
+   // 本機有尚未上傳的修改（與上次同步內容不同，或無同步紀錄的舊資料）且與 Drive 不同 → 保留本機，不自動覆蓋
+   let localDirty=normText(local)&&(!sync||sync.h!==textHash(local));
+   if(!force&&localDirty&&normText(local)!==normText(value)){kept.push(pair[lang].name);continue}
+   t[field]=value;$(field).value=value;markSynced(t,lang,pair[lang],value);loaded.push(pair[lang].name);
+  }
+  save();
+  $('transcriptStatus').textContent=(loaded.length?'已從 Google Drive 載入最新版：'+loaded.join('、')+'。':'')+(kept.length?'⚠ 本機逐字稿有尚未上傳的修改，與 Google Drive 的 '+kept.join('、')+' 不同，已保留本機內容。要改用 Drive 版本請按「重新載入」；要以本機為準請按「儲存逐字稿至 Google Drive」。':'');
+ }catch(e){if(seq===transcriptRequest&&currentId===t.id)$('transcriptStatus').textContent='逐字稿讀取失敗：'+e.message}}
 $('reloadTranscript').onclick=async()=>{let t=get();if(!t)return;if(t.type==='cloud'){if(!accessToken){$('transcriptStatus').textContent='請先登入 Google。';return}try{indexTranscripts(await listFolderFiles(folderFrom($('folderId').value)));await loadTranscript(t,true)}catch(e){$('transcriptStatus').textContent='重新載入失敗：'+e.message}}else $('transcriptStatus').textContent='非雲端教材：請匯入逐字稿檔。'};
 $('transcriptFile').onchange=async e=>{let t=get(),file=e.target.files?.[0];if(!t||!file)return;try{let content=stripSubtitle(await file.text(),file.name);let isZh=/(?:[._ -](?:zh|zh-tw|cn|cht|chinese|中文))\.(?:txt|srt|vtt)$/i.test(file.name);let field=isZh?'chineseText':'englishText';t[field]=content;$(field).value=content;save();$('transcriptStatus').textContent='已匯入：'+file.name+(isZh?'（中文）':'（英文）')}catch(err){$('transcriptStatus').textContent='匯入失敗：'+err.message}finally{e.target.value=''}};
 // Save only explicitly requested text, never upload the user's audio or notes.
@@ -299,6 +319,8 @@ async function saveTranscriptToDrive({automatic=false,target=null}={}){
    saved.push(job.name);
   }
   indexTranscripts(await listFolderFiles(folderId));
+  const pair=transcriptIndex.get(audioIdentity(t.title))||{};
+  for(const job of jobs){const lang=job.name.toLowerCase().endsWith('.zh.txt')?'zh':'en';if(pair[lang])markSynced(t,lang,pair[lang],job.value)}
   t.lastDriveSaveAt=Date.now();save();
   report('✅ 已成功存入 Google Drive 教材資料夾：'+saved.join('、')+'（'+new Date().toLocaleString('zh-TW')+'）');
   return true;
