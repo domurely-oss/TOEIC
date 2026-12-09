@@ -208,6 +208,19 @@ section,aside{scroll-margin-top:16px}
 #asrReview details p{font-size:12.5px;color:var(--muted);margin:4px 0}
 #asrReview details button{margin-top:10px}
 #asrReview textarea{min-height:110px}
+.asr-opts{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.asr-opts select{font-size:13px;padding:8px 10px}
+.asr-progress{display:flex;align-items:center;gap:10px;margin-top:10px}
+.asr-progress .progress{flex:1;height:8px;margin:0}
+.asr-progress button{flex:none}
+.asr-range{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+#asrReview .row{margin-top:8px}
+.asr-timeline{max-height:260px;overflow-y:auto;display:grid;gap:4px;margin-top:6px;scrollbar-width:thin}
+.asr-line{display:flex;gap:10px;align-items:flex-start;text-align:left;width:100%;min-height:0;padding:7px 9px;background:transparent;color:var(--ink);border:1px solid transparent;font-weight:500;font-size:13px;line-height:1.5}
+.asr-line:hover:not(:disabled){background:var(--brand-soft);transform:none}
+.asr-line.active{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.asr-time{flex:none;font-size:12px;font-weight:800;color:var(--brand-ink);font-variant-numeric:tabular-nums;padding-top:1px}
+@media (max-width:420px){.asr-opts,.asr-range{grid-template-columns:1fr}}
 
 /* ===== Sidebar / materials ===== */
 .sidebar-list-head h2{margin-bottom:2px}
@@ -392,10 +405,10 @@ body:not(.batch-mode) .batch-toolbar,body:not(.batch-mode) .track-check{display:
     <h3>🎙 語音辨識（英文）</h3>
     <div class="row">
      <button class="secondary" id="transcribeAudio" type="button">從音檔產生英文逐字稿</button>
-     <button class="secondary" id="prepareWhisper" type="button">⬇ 測試／下載模型</button>
+     <button class="secondary" id="prepareWhisper" type="button">⬇ 預先下載模型</button>
     </div>
     <label class="check" for="autoUploadTranscript"><input id="autoUploadTranscript" type="checkbox"/> 辨識完成後自動儲存至 Google Drive（限雲端教材）</label>
-    <p class="note-line" id="asrStatus" role="status">瀏覽器端 Whisper 語音辨識（如一直沒有進度，請按 Ctrl+F5 清除舊版快取）：第一次會下載模型（約數十至數百 MB），僅辨識英文；速度依裝置而異。辨識期間請保持網頁開啟。</p>
+    <p class="note-line" id="asrStatus" role="status">瀏覽器端 Whisper 英文語音辨識，音檔不會上傳。支援 WebGPU 的瀏覽器（新版 Chrome／Edge）會自動加速；第一次使用需下載模型。辨識期間請保持網頁開啟，可隨時取消。若一直沒有進度，請按 Ctrl+F5。</p>
    </div>
 
    <div class="tool-card">
